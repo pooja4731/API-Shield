@@ -1,0 +1,38 @@
+{
+  "name": "api-shield",
+  "version": "0.1.0",
+  "description": "API Shield - inline runtime API threat detection and security gateway",
+  "main": "src/index.js",
+  "license": "UNLICENSED",
+  "private": true,
+  "engines": {
+    "node": ">=20.6"
+  },
+  "scripts": {
+    "start": "node --env-file-if-exists=.env src/index.js",
+    "backend": "node --env-file-if-exists=.env backend-demo/server.js",
+    "key:create": "node scripts/create-key.js",
+    "admin-token:create": "node --env-file-if-exists=.env scripts/create-admin-token.js",
+    "dashboard:dev": "vite --config dashboard/vite.config.js",
+    "dashboard:build": "vite build --config dashboard/vite.config.js",
+    "test": "node --test \"tests/**/*.test.js\" && vitest run vitest/detectionEngine.test.js vitest/dashboardModel.test.js vitest/requestTester.test.js --reporter=verbose",
+    "test:redis": "vitest run vitest/redisRateLimit.integration.test.js --reporter=verbose",
+    "test:api-shield": "vitest run tests/api-shield.spec.js --reporter=verbose"
+  },
+  "dependencies": {
+    "bcryptjs": "^3.0.3",
+    "express": "^5.3.0",
+    "ioredis": "^6.0.0",
+    "jsonwebtoken": "^9.0.3",
+    "nodemailer": "^10.6.7",
+    "pg": "^8.16.3",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0",
+    "redis": "^6.3.1"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-react": "^5.1.1",
+    "vite": "^7.2.4",
+    "vitest": "^2.1.9"
+  }
+}

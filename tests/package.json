@@ -1,0 +1,16 @@
+{
+  "name": "api-shield-tests",
+  "private": true,
+  "scripts": {
+    "test": "node --env-file-if-exists=../.env ./node_modules/jest/bin/jest.js --runInBand",
+    "test:security": "node --env-file-if-exists=../.env ./node_modules/jest/bin/jest.js --config security/jest.config.js --runInBand --json --outputFile=security/results.json security/suite.spec.js",
+    "test:functional": "node --env-file-if-exists=../.env ./node_modules/jest/bin/jest.js --runInBand security.spec.js",
+    "test:resilience": "node --env-file-if-exists=../.env ./node_modules/jest/bin/jest.js --runInBand resilience.spec.js",
+    "bench": "node --env-file-if-exists=../.env benchmark.js"
+  },
+  "devDependencies": {
+    "autocannon": "^8.0.0",
+    "jest": "^30.3.0",
+    "supertest": "^7.2.2"
+  }
+}

@@ -1,0 +1,10 @@
+node_modules
+.env
+.env.*
+!.env.example
+logs/*.jsonl
+config/api-keys.json
+config/dashboard-accounts.json
+config/dashboard-users.json
+config/dashboard-auth.json
+config/scan-data.json

@@ -1,0 +1,26 @@
+services:
+  - type: web
+    name: api-shield
+    runtime: node
+    buildCommand: npm ci && npm run dashboard:build
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      - key: PORT
+        value: "3000"
+      - key: DASHBOARD_ENABLED
+        value: "true"
+      - key: PUBLIC_PATHS
+        value: /health,/api/v1/auth/login
+      - key: JWT_SECRET
+        generateValue: true
+      - key: GATEWAY_SHARED_SECRET
+        generateValue: true
+      - key: BACKEND_URL
+        sync: false
+      - key: REDIS_URL
+        sync: false
+      - key: DATABASE_URL
+        sync: false
+      - key: DASHBOARD_ADMIN_KEY
+        sync: false

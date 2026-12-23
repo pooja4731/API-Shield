@@ -1,0 +1,6 @@
+{
+  "updatedAt": "2026-11-27T06:52:36.005Z",
+  "skipped": {
+    "T20": "Backend not running on :4000 (start with GATEWAY_SHARED_SECRET set to test)"
+  }
+}
