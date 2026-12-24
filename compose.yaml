@@ -62,11 +62,8 @@ services:
       JWT_EXPIRES_IN: ${JWT_EXPIRES_IN:-1d}
       ALLOW_PRIVATE_SCAN_TARGETS: ${ALLOW_PRIVATE_SCAN_TARGETS:-false}
       NODE_ENV: ${NODE_ENV:-development}
-      SMTP_HOST: ${SMTP_HOST:-}
-      SMTP_PORT: ${SMTP_PORT:-}
-      SMTP_USER: ${SMTP_USER:-}
-      SMTP_PASS: ${SMTP_PASS:-}
-      MAIL_FROM: ${MAIL_FROM:-}
+      GOOGLE_APPS_SCRIPT_URL: ${GOOGLE_APPS_SCRIPT_URL:-}
+      API_SHIELD_SECRET: ${API_SHIELD_SECRET:-}
       DASHBOARD_AUTH_FILE: /app/data/dashboard-auth.json
       ADMIN_USERS_FILE: /app/data/admin-users.json
       AUDIT_LOG_FILE: /app/data/audit.jsonl

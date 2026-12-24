@@ -22,5 +22,11 @@ services:
         sync: false
       - key: DATABASE_URL
         sync: false
+      - key: APP_URL
+        sync: false
+      - key: GOOGLE_APPS_SCRIPT_URL
+        sync: false
+      - key: API_SHIELD_SECRET
+        sync: false
       - key: DASHBOARD_ADMIN_KEY
         sync: false

@@ -21,7 +21,7 @@ Client -> Pre-processing -> Rate limit -> Authentication -> Threat detection
 
 ```bash
 npm install
-cp .env.example .env            # set JWT_SECRET and your SMTP settings
+cp .env.example .env            # set JWT_SECRET and email service settings
 npm run dashboard:build         # compile the React security dashboard
 npm run key:create -- my-client read,write 30   # prints the API key once
 npm run backend                 # demo protected backend on 127.0.0.1:4000
@@ -53,20 +53,18 @@ scan history are stored in the local SQLite database at `LOCAL_DATABASE_FILE`
 survives logout and server restarts and is visible only to that account. Keep the SQLite
 file on persistent storage when deploying to a host with an ephemeral filesystem.
 
-### Configure SMTP
+### Configure email delivery
 
-Set all five SMTP values in `.env`: `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`,
-and `MAIL_FROM`. API Shield uses Nodemailer over standard SMTP; free-tier services such
-as Brevo, Resend, or a Gmail account with an App Password can be used. For Gmail, enable
-2-Step Verification and create an App Password; use `smtp.gmail.com` on port `587` (STARTTLS)
-or `465` (TLS). For Brevo or Resend, use the SMTP host, port, username, and SMTP key shown
-in that provider's SMTP settings. Never put SMTP credentials in source control.
+Set `GOOGLE_APPS_SCRIPT_URL` to the HTTPS URL of the deployed Google Apps Script web app
+and `API_SHIELD_SECRET` to the shared secret expected by that service. Configure both
+values in `.env`; Docker Compose and the Render blueprint pass them to the application.
+Keep the shared secret private and never commit it.
 
-During development only, if no SMTP values are set, OTPs are printed to the server console
-with a warning. Production startup requires complete SMTP settings and does not fall back
-to console delivery. Verification and password-reset codes expire after 10 minutes; codes
-are single-use and stored as keyed hashes. Dashboard sessions use HttpOnly, SameSite cookies
-and Secure cookies in production.
+During development only, if either email setting is missing, OTPs are printed to the server
+console with a warning. Production startup requires both settings and does not fall back to
+console delivery. Verification and password-reset codes expire after 10 minutes; codes are
+single-use and stored as keyed hashes. Dashboard sessions use HttpOnly, SameSite cookies and
+Secure cookies in production.
 
 Generate a JWT secret with
 `node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"` and
