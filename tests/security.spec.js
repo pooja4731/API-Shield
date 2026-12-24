@@ -52,6 +52,7 @@ async function startRealStack(overrides = {}) {
     auditLogFile: null,
     redisUrl: REDIS_URL,
     databaseUrl: '',
+    localDatabaseFile: ':memory:',
     keyPrefix,
     ...overrides,
   });

@@ -54,6 +54,7 @@ describe('Service Outage Resilience Tests (Tests 19 & 23)', () => {
       auditLogFile: null,
       redisUrl: `redis://127.0.0.1:${proxyPort}`,
       databaseUrl: '',
+      localDatabaseFile: ':memory:',
     });
 
     try {
@@ -105,6 +106,7 @@ describe('Service Outage Resilience Tests (Tests 19 & 23)', () => {
       auditLogFile: null,
       redisUrl: 'redis://127.0.0.1:6379',
       databaseUrl: 'postgresql://postgres:postgres@127.0.0.1:59998/api_shield',
+      localDatabaseFile: ':memory:',
     });
 
     try {

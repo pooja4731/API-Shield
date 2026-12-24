@@ -15,6 +15,7 @@ function auditProjection(event) {
   return {
     timestamp: event.timestamp,
     requestId: event.requestId,
+    userId: event.userId == null ? null : String(event.userId),
     ip: event.ip,
     method: event.method,
     route: typeof event.route === 'string' ? event.route.split('?', 1)[0].slice(0, 512) : null,
@@ -35,7 +36,7 @@ function auditProjection(event) {
  * in a later phase behind this same log() interface.
  */
 class AuditLogger extends EventEmitter {
-  constructor(file, bufferSize = 500, pool = null, ready = Promise.resolve()) {
+  constructor(file, bufferSize = 500, pool = null, ready = Promise.resolve(), localDatabase = null) {
     super();
     this.file = file || null;
     this.bufferSize = Math.max(1, bufferSize);
@@ -48,11 +49,13 @@ class AuditLogger extends EventEmitter {
     this.metricBuckets = new Map();
     this.stream = null;
     this.pool = pool;
+    this.localDatabase = localDatabase;
     this.ready = Promise.resolve(ready);
     this.retryTimer = this.pool ? setInterval(() => this.flushPending(), 1000) : null;
     this.retryTimer?.unref();
     if (file) {
       fs.mkdirSync(path.dirname(file), { recursive: true });
+      this.localDatabase?.importAuditFile(file);
       this.stream = fs.createWriteStream(file, { flags: 'a' });
       this.stream.on('error', (e) => console.error('[audit] write failed:', e.message));
     }
@@ -80,6 +83,13 @@ class AuditLogger extends EventEmitter {
     this.buffer.push(safeEvent);
     if (this.buffer.length > this.bufferSize) this.buffer.shift();
     if (this.stream) this.stream.write(JSON.stringify(safeEvent) + '\n');
+    if (this.localDatabase) {
+      try {
+        this.localDatabase.saveEvent(safeEvent);
+      } catch (error) {
+        console.error('[audit] SQLite write failed:', error.message);
+      }
+    }
     if (this.pool) {
       let queueEvent = true;
       if (this.pendingWrites.length >= this.bufferSize) {
@@ -108,12 +118,12 @@ class AuditLogger extends EventEmitter {
         const event = this.pendingWrites[0];
         await this.pool.query(
           `INSERT INTO security_events
-           (timestamp, request_id, client_ip, method, route, action, rule_id, reasons,
+           (timestamp, request_id, user_id, client_ip, method, route, action, rule_id, reasons,
             http_status, latency_ms, auth_method, subject, threat_score)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
-          [event.timestamp, event.requestId, event.ip, event.method, event.route, event.action,
-            event.ruleId, JSON.stringify(event.reasons), event.httpStatus, event.latencyMs,
-            event.authMethod, event.subject, event.threatScore]
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
+          [event.timestamp, event.requestId, event.userId, event.ip, event.method, event.route,
+            event.action, event.ruleId, JSON.stringify(event.reasons), event.httpStatus,
+            event.latencyMs, event.authMethod, event.subject, event.threatScore]
         );
         this.pendingWrites.shift();
         if (this.pendingWrites.length < this.bufferSize) this.overflowReported = false;
@@ -133,7 +143,8 @@ class AuditLogger extends EventEmitter {
       this.metricBuckets.delete(bucketKey);
     }
   }
-  metrics(now = Date.now(), sinceMs = null) {
+  metrics(now = Date.now(), sinceMs = null, userId = null) {
+    if (this.localDatabase && userId != null) return this.localDatabase.metrics(userId, now);
     const windowStart = sinceMs != null
       ? Math.max(now - METRICS_WINDOW_MS, Number(sinceMs))
       : now - METRICS_WINDOW_MS;
@@ -195,12 +206,97 @@ class AuditLogger extends EventEmitter {
       recent: result.recent,
     };
   }
-  find(requestId) {
+  find(requestId, userId = null) {
+    if (this.localDatabase && userId != null) return this.localDatabase.getEvent(userId, requestId);
     for (let index = this.buffer.length - 1; index >= 0; index--) {
       if (this.buffer[index].requestId === requestId) return this.buffer[index];
     }
     return null;
   }
+
+  async findForUser(requestId, userId) {
+    await this.attributeLegacyEvents(userId);
+    if (this.localDatabase) return this.localDatabase.getEvent(userId, requestId);
+    if (this.pool) {
+      await this.ready;
+      const { rows } = await this.pool.query(
+        `SELECT timestamp, request_id AS "requestId", client_ip AS ip, method, route,
+                action, rule_id AS "ruleId", reasons, http_status AS "httpStatus",
+                latency_ms AS "latencyMs", auth_method AS "authMethod", subject,
+                threat_score AS "threatScore"
+         FROM security_events WHERE user_id = $1 AND request_id = $2 LIMIT 1`,
+        [String(userId), requestId]
+      );
+      return rows[0] || null;
+    }
+    return this.buffer.find((event) => event.requestId === requestId && event.userId === String(userId)) || null;
+  }
+
+  async listForUser(userId, { from, to, status, endpoint, limit = 100, offset = 0 } = {}) {
+    await this.attributeLegacyEvents(userId);
+    if (this.localDatabase) {
+      return this.localDatabase.listEvents(userId, { from, to, status, endpoint, limit, offset });
+    }
+    if (this.pool) {
+      await this.ready;
+      const conditions = ['user_id = $1'];
+      const values = [String(userId)];
+      const add = (condition, value) => {
+        values.push(value);
+        conditions.push(condition.replace('?', `$${values.length}`));
+      };
+      if (from) add('timestamp >= ?', from.toISOString());
+      if (to) add('timestamp <= ?', to.toISOString());
+      if (status) add('action = ?', status);
+      if (endpoint) add('LOWER(route) = LOWER(?)', endpoint);
+      const where = conditions.join(' AND ');
+      const count = await this.pool.query(
+        `SELECT COUNT(*)::int AS total FROM security_events WHERE ${where}`,
+        values
+      );
+      const pageValues = [...values, limit, offset];
+      const result = await this.pool.query(
+        `SELECT timestamp, request_id AS "requestId", client_ip AS ip, method, route,
+                action, rule_id AS "ruleId", reasons, http_status AS "httpStatus",
+                latency_ms AS "latencyMs", auth_method AS "authMethod", subject,
+                threat_score AS "threatScore"
+         FROM security_events WHERE ${where}
+         ORDER BY timestamp DESC, id DESC
+         LIMIT $${pageValues.length - 1} OFFSET $${pageValues.length}`,
+        pageValues
+      );
+      return { data: result.rows, total: count.rows[0].total };
+    }
+    const filtered = this.recent(10_000).filter((event) => {
+      if (event.userId !== String(userId)) return false;
+      const timestamp = Date.parse(event.timestamp);
+      if (from && timestamp < from.getTime()) return false;
+      if (to && timestamp > to.getTime()) return false;
+      if (status && event.action !== status) return false;
+      if (endpoint && String(event.route || '').toLowerCase() !== endpoint.toLowerCase()) return false;
+      return true;
+    }).reverse();
+    return {
+      data: filtered.slice(offset, offset + limit),
+      total: filtered.length,
+    };
+  }
+
+  async attributeLegacyEvents(userId) {
+    if (this.localDatabase) {
+      this.localDatabase.attributeLegacyEvents(userId);
+      return;
+    }
+    if (this.pool) {
+      await this.ready;
+      await this.pool.query(
+        `UPDATE security_events SET user_id = $1
+         WHERE user_id IS NULL AND auth_method = 'jwt' AND subject = $1`,
+        [String(userId)]
+      );
+    }
+  }
+
   recent(n = 50) {
     if (this.file && fs.existsSync(this.file)) {
       try {

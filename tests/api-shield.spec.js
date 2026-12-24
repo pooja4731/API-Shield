@@ -121,6 +121,7 @@ async function makeStack(overrides = {}) {
     keyPrefix: prefix,
     auditLogFile: null,
     databaseUrl: testUrls.database,
+    localDatabaseFile: ':memory:',
     redisUrl: testUrls.redis,
     upstreamTimeoutMs: 15000,
     rateLimit: { windowMs: 60000, ipMax: 100, keyMax: 100, endpointMax: 100 },
@@ -768,6 +769,8 @@ describe('API Shield isolated integration', () => {
       allowPrivateScanTargets: true,
       auditLogFile: null,
       emailSender: createTestEmailSender(),
+      localDatabaseFile: ':memory:',
+      localDatabaseFile: ':memory:',
     };
     const upstream = await makeMockUpstream();
     const first = createApp(options);

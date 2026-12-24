@@ -9,7 +9,7 @@ const shield = createApp(startupConfig);
 const { config } = shield;
 
 if (!config.redisUrl) console.warn('[shield] REDIS_URL not set: using in-memory state (development only).');
-if (!config.databaseUrl) console.warn('[shield] DATABASE_URL not set: dashboard users, security events, and scan history use the development file/memory fallback.');
+if (!config.databaseUrl) console.warn('[shield] DATABASE_URL not set: dashboard users use the local account file; telemetry and scan history use SQLite.');
 if (config.nodeEnv === 'development'
   && ![config.smtpHost, config.smtpPort, config.smtpUser, config.smtpPass, config.mailFrom].some(Boolean)) {
   console.warn('[auth] SMTP not configured: verification and reset OTPs will be printed to this development console.');

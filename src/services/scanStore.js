@@ -40,6 +40,10 @@ function scanFromRow(row) {
 
 function resultFromRow(row) {
   if (!row) return null;
+  let evidence = row.evidence;
+  if (typeof evidence === 'string') {
+    try { evidence = JSON.parse(evidence); } catch { evidence = {}; }
+  }
   return {
     id: String(row.id),
     scanId: String(row.scanId ?? row.scan_id),
@@ -48,7 +52,7 @@ function resultFromRow(row) {
     status: row.status,
     severity: row.severity ?? null,
     summary: row.summary,
-    evidence: row.evidence && typeof row.evidence === 'object' ? row.evidence : {},
+    evidence: evidence && typeof evidence === 'object' ? evidence : {},
     durationMs: row.durationMs === null || row.durationMs === undefined
       ? null : Number(row.durationMs),
     createdAt: row.createdAt ?? row.created_at,
@@ -61,11 +65,62 @@ function scanResult(scan, results) {
 }
 
 class ScanStore {
-  constructor({ file, pool, ready = Promise.resolve() } = {}) {
+  constructor({ file, pool, db, ready = Promise.resolve() } = {}) {
     this.file = file;
     this.pool = pool || null;
+    this.db = db || null;
     this.ready = Promise.resolve(ready);
     this.serial = Promise.resolve();
+    if (this.db) this.importLegacyFile();
+  }
+
+  importLegacyFile() {
+    if (!this.file || !fs.existsSync(this.file)) return;
+    const data = this.readFile();
+    const insertScan = this.db.db.prepare(`
+      INSERT OR IGNORE INTO security_scans
+        (id, user_id, target_url, status, score, findings, error_message, created_at, started_at, completed_at)
+      VALUES
+        (@id, @userId, @targetUrl, @status, @score, @findings, @error, @createdAt, @startedAt, @completedAt)
+    `);
+    const insertResult = this.db.db.prepare(`
+      INSERT OR IGNORE INTO security_scan_results
+        (id, scan_id, case_id, name, status, severity, summary, evidence, duration_ms, created_at, updated_at)
+      VALUES
+        (@id, @scanId, @caseId, @name, @status, @severity, @summary, @evidence, @durationMs, @createdAt, @updatedAt)
+    `);
+    const migrate = this.db.db.transaction(() => {
+      for (const scan of data.scans) {
+        insertScan.run({
+          id: String(scan.id),
+          userId: String(scan.userId),
+          targetUrl: scan.targetUrl,
+          status: scan.status,
+          score: scan.score ?? null,
+          findings: JSON.stringify(scan.findings || []),
+          error: scan.error || null,
+          createdAt: scan.createdAt,
+          startedAt: scan.startedAt || null,
+          completedAt: scan.completedAt || null,
+        });
+      }
+      for (const result of data.results) {
+        insertResult.run({
+          id: String(result.id),
+          scanId: String(result.scanId),
+          caseId: result.caseId,
+          name: result.name,
+          status: result.status,
+          severity: result.severity || null,
+          summary: result.summary,
+          evidence: JSON.stringify(result.evidence || {}),
+          durationMs: result.durationMs ?? null,
+          createdAt: result.createdAt,
+          updatedAt: result.updatedAt,
+        });
+      }
+    });
+    migrate();
   }
 
   readFile() {
@@ -159,6 +214,46 @@ class ScanStore {
       });
     }
 
+    if (this.db) {
+      const createScan = this.db.db.transaction(() => {
+        const active = this.db.db.prepare(
+          "SELECT 1 FROM security_scans WHERE user_id = ? AND status IN ('queued','running') LIMIT 1"
+        ).get(String(userId));
+        if (active) return { error: 'scan_already_running' };
+        const recent = this.db.db.prepare(`
+          SELECT COUNT(*) AS count FROM security_scans
+          WHERE user_id = ? AND created_at >= ?
+        `).get(String(userId), new Date(Date.parse(createdAt) - SCAN_WINDOW_MS).toISOString());
+        if (recent.count >= SCAN_WINDOW_LIMIT) return { error: 'scan_rate_limited' };
+        const scan = {
+          id,
+          userId: String(userId),
+          targetUrl,
+          status: 'queued',
+          score: null,
+          findings: [],
+          error: null,
+          createdAt,
+          startedAt: null,
+          completedAt: null,
+        };
+        this.db.db.prepare(`
+          INSERT INTO security_scans (id, user_id, target_url, status, score, findings, created_at)
+          VALUES (?, ?, ?, 'queued', NULL, '[]', ?)
+        `).run(id, String(userId), targetUrl, createdAt);
+        const addResult = this.db.db.prepare(`
+          INSERT INTO security_scan_results
+            (id, scan_id, case_id, name, status, summary, evidence, created_at, updated_at)
+          VALUES (?, ?, ?, ?, 'Not Tested', 'The assessment check has not run yet.', '{}', ?, ?)
+        `);
+        for (const testCase of testCases) {
+          addResult.run(crypto.randomUUID(), id, testCase.id, testCase.name, createdAt, createdAt);
+        }
+        return { scan: scanFromRow(scan) };
+      });
+      return createScan();
+    }
+
     return this.mutateFile((data) => {
       if (data.scans.some((scan) => scan.userId === String(userId) && ACTIVE_SCAN_STATUSES.has(scan.status))) {
         return { error: 'scan_already_running' };
@@ -210,6 +305,13 @@ class ScanStore {
       );
       return rows.length > 0;
     }
+    if (this.db) {
+      const result = this.db.db.prepare(`
+        UPDATE security_scans SET status = 'running', started_at = ?
+        WHERE id = ? AND user_id = ? AND status = 'queued'
+      `).run(startedAt, String(scanId), String(userId));
+      return result.changes > 0;
+    }
     return this.mutateFile((data) => {
       const scan = data.scans.find((entry) => entry.id === String(scanId)
         && entry.userId === String(userId) && entry.status === 'queued');
@@ -237,6 +339,18 @@ class ScanStore {
         ]
       );
       return rows.length > 0;
+    }
+    if (this.db) {
+      const updated = this.db.db.prepare(`
+        UPDATE security_scan_results
+        SET status = ?, severity = ?, summary = ?, evidence = ?, duration_ms = ?, updated_at = ?
+        WHERE scan_id = ? AND case_id = ?
+          AND EXISTS (SELECT 1 FROM security_scans WHERE id = ? AND user_id = ?)
+      `).run(
+        result.status, result.severity || null, result.summary, JSON.stringify(result.evidence || {}),
+        result.durationMs ?? null, updatedAt, String(scanId), result.caseId, String(scanId), String(userId)
+      );
+      return updated.changes > 0;
     }
     return this.mutateFile((data) => {
       const scan = data.scans.find((entry) => entry.id === String(scanId)
@@ -269,6 +383,16 @@ class ScanStore {
       );
       return rows.length > 0;
     }
+    if (this.db) {
+      const updated = this.db.db.prepare(`
+        UPDATE security_scans
+        SET status = ?, score = ?, findings = ?, error_message = ?, completed_at = ?
+        WHERE id = ? AND user_id = ? AND status IN ('queued', 'running')
+      `).run(
+        status, score, JSON.stringify(findings), error, completedAt, String(scanId), String(userId)
+      );
+      return updated.changes > 0;
+    }
     return this.mutateFile((data) => {
       const scan = data.scans.find((entry) => entry.id === String(scanId)
         && entry.userId === String(userId) && ACTIVE_SCAN_STATUSES.has(entry.status));
@@ -298,6 +422,22 @@ class ScanStore {
       );
       return scanResult(rows[0], results);
     }
+    if (this.db) {
+      const scan = this.db.db.prepare(`
+        SELECT id, user_id AS userId, target_url AS targetUrl, status, score,
+          findings, error_message AS error, created_at AS createdAt,
+          started_at AS startedAt, completed_at AS completedAt
+        FROM security_scans WHERE id = ? AND user_id = ?
+      `).get(String(scanId), String(userId));
+      if (!scan) return null;
+      const results = this.db.db.prepare(`
+        SELECT id, scan_id AS scanId, case_id AS caseId, name, status, severity,
+          summary, evidence, duration_ms AS durationMs, created_at AS createdAt,
+          updated_at AS updatedAt
+        FROM security_scan_results WHERE scan_id = ? ORDER BY case_id
+      `).all(String(scanId));
+      return scanResult(scan, results);
+    }
     const data = this.readFile();
     const scan = data.scans.find((entry) => entry.id === String(scanId)
       && entry.userId === String(userId));
@@ -325,6 +465,25 @@ class ScanStore {
           threatCount: scanFromRow(row).findings.length,
         })),
         meta: { total: count[0].total, limit, offset },
+      };
+    }
+    if (this.db) {
+      const total = this.db.db.prepare(
+        'SELECT COUNT(*) AS total FROM security_scans WHERE user_id = ?'
+      ).get(String(userId)).total;
+      const rows = this.db.db.prepare(`
+        SELECT id, user_id AS userId, target_url AS targetUrl, status, score,
+          findings, error_message AS error, created_at AS createdAt,
+          started_at AS startedAt, completed_at AS completedAt
+        FROM security_scans WHERE user_id = ?
+        ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?
+      `).all(String(userId), limit, offset);
+      return {
+        data: rows.map((row) => ({
+          ...scanFromRow(row),
+          threatCount: scanFromRow(row).findings.length,
+        })),
+        meta: { total: Number(total), limit, offset },
       };
     }
     const scans = this.readFile().scans
@@ -366,6 +525,32 @@ class ScanStore {
         [String(userId)]
       );
       return rows[0];
+    }
+    if (this.db) {
+      const scanTotals = this.db.db.prepare(`
+        SELECT COUNT(*) AS total_scans,
+          COALESCE(AVG(score) FILTER (WHERE status = 'completed'), 0) AS security_score
+        FROM security_scans WHERE user_id = ?
+      `).get(String(userId));
+      const threatsDetected = this.db.db.prepare(`
+        SELECT COUNT(*) AS count
+        FROM security_scan_results r
+        JOIN security_scans s ON s.id = r.scan_id
+        WHERE s.user_id = ? AND r.status = 'Vulnerability Detected'
+      `).get(String(userId)).count;
+      const latestTargets = this.db.db.prepare(`
+        SELECT findings FROM (
+          SELECT findings,
+            ROW_NUMBER() OVER (PARTITION BY target_url ORDER BY completed_at DESC) AS target_rank
+          FROM security_scans WHERE user_id = ? AND status = 'completed'
+        ) WHERE target_rank = 1
+      `).all(String(userId));
+      return {
+        total_scans: Number(scanTotals.total_scans),
+        secure_apis: latestTargets.filter((scan) => asJson(scan.findings, []).length === 0).length,
+        threats_detected: Number(threatsDetected),
+        security_score: Number(scanTotals.security_score),
+      };
     }
     const scans = this.readFile().scans.filter((scan) => scan.userId === String(userId));
     const latestByTarget = new Map();

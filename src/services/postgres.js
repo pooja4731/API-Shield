@@ -113,6 +113,7 @@ async function initializePostgres(pool) {
       id BIGSERIAL PRIMARY KEY,
       timestamp TIMESTAMPTZ NOT NULL,
       request_id TEXT NOT NULL,
+      user_id TEXT,
       client_ip TEXT,
       method TEXT,
       route TEXT,
@@ -125,7 +126,9 @@ async function initializePostgres(pool) {
       subject TEXT,
       threat_score INTEGER
     );
+    ALTER TABLE security_events ADD COLUMN IF NOT EXISTS user_id TEXT;
     CREATE INDEX IF NOT EXISTS security_events_timestamp_idx ON security_events(timestamp DESC);
+    CREATE INDEX IF NOT EXISTS security_events_user_timestamp_idx ON security_events(user_id, timestamp DESC);
     CREATE INDEX IF NOT EXISTS security_events_action_idx ON security_events(action);
     CREATE INDEX IF NOT EXISTS security_events_ip_idx ON security_events(client_ip);
     CREATE INDEX IF NOT EXISTS security_events_route_timestamp_idx ON security_events(route, timestamp DESC);

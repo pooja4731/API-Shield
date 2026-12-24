@@ -54,23 +54,9 @@ function installDashboard(app, config, audit, pool, dashboardAuth) {
     return res.sendFile(path.join(__dirname, '..', 'dashboard', 'dist', 'index.html'));
   });
 
-  async function metricsFromPostgres(sinceMs = null) {
+  async function metricsFromPostgres(userId) {
     if (!pool) return null;
-    const hasSince = sinceMs != null && Number.isFinite(Number(sinceMs));
-    const sinceIso = hasSince ? new Date(Number(sinceMs)).toISOString() : null;
-    const { rows } = hasSince
-      ? await pool.query(`
-        SELECT
-          COUNT(*)::int AS total,
-          COUNT(*) FILTER (WHERE action = 'ALLOW')::int AS allowed,
-          COUNT(*) FILTER (WHERE action = 'BLOCK')::int AS blocked,
-          COUNT(*) FILTER (WHERE action = 'THROTTLE')::int AS throttled,
-          COALESCE(AVG(latency_ms), 0)::float AS "avgLatencyMs",
-          COUNT(*) FILTER (WHERE timestamp >= GREATEST($1::timestamptz, NOW() - INTERVAL '5 minutes'))::int AS recent
-        FROM security_events
-        WHERE timestamp >= GREATEST($1::timestamptz, NOW() - INTERVAL '24 hours')
-      `, [sinceIso])
-      : await pool.query(`
+    const { rows } = await pool.query(`
         SELECT
           COUNT(*)::int AS total,
           COUNT(*) FILTER (WHERE action = 'ALLOW')::int AS allowed,
@@ -79,45 +65,29 @@ function installDashboard(app, config, audit, pool, dashboardAuth) {
           COALESCE(AVG(latency_ms), 0)::float AS "avgLatencyMs",
           COUNT(*) FILTER (WHERE timestamp >= NOW() - INTERVAL '5 minutes')::int AS recent
         FROM security_events
-        WHERE timestamp >= NOW() - INTERVAL '24 hours'
-      `);
-    const { rows: topBlockedIps } = hasSince
-      ? await pool.query(`
+        WHERE user_id = $1
+      `, [String(userId)]);
+    const { rows: topBlockedIps } = await pool.query(`
         SELECT client_ip AS ip, COUNT(*)::int AS count
         FROM security_events
-        WHERE action = 'BLOCK' AND client_ip IS NOT NULL
-          AND timestamp >= GREATEST($1::timestamptz, NOW() - INTERVAL '24 hours')
+        WHERE user_id = $1 AND action = 'BLOCK' AND client_ip IS NOT NULL
         GROUP BY client_ip ORDER BY count DESC, ip ASC LIMIT 10
-      `, [sinceIso])
-      : await pool.query(`
-        SELECT client_ip AS ip, COUNT(*)::int AS count
-        FROM security_events
-        WHERE action = 'BLOCK' AND client_ip IS NOT NULL
-          AND timestamp >= NOW() - INTERVAL '24 hours'
-        GROUP BY client_ip ORDER BY count DESC, ip ASC LIMIT 10
-      `);
+      `, [String(userId)]);
     return { ...rows[0], topBlockedIps };
   }
 
   app.get('/shield/api/metrics', protect('analyst'), async (req, res) => {
     try {
-      const sinceMs = req.dashboardUser?.loginAt ?? null;
-      const db = await metricsFromPostgres(sinceMs);
+      const userId = String(req.dashboardUser.id);
+      await audit.attributeLegacyEvents(userId);
+      const db = await metricsFromPostgres(userId);
       if (db) return res.json({ ...db, source: 'postgresql' });
-      const topBlockedIps = new Map();
-      const cutoff = sinceMs != null
-        ? Math.max(Date.now() - 24 * 60 * 60_000, Number(sinceMs))
-        : Date.now() - 24 * 60 * 60_000;
-      for (const event of audit.recent(10_000)) {
-        const ts = Date.parse(event.timestamp);
-        if (event.action !== 'BLOCK' || !event.ip || !Number.isFinite(ts) || ts < cutoff) continue;
-        topBlockedIps.set(event.ip, (topBlockedIps.get(event.ip) || 0) + 1);
-      }
-      const blockedIps = [...topBlockedIps.entries()]
-        .map(([ip, count]) => ({ ip, count }))
-        .sort((left, right) => right.count - left.count || left.ip.localeCompare(right.ip))
-        .slice(0, 10);
-      res.json({ ...audit.metrics(Date.now(), sinceMs), topBlockedIps: blockedIps, source: 'memory' });
+      const metrics = audit.metrics(Date.now(), null, userId);
+      return res.json({
+        ...metrics,
+        topBlockedIps: metrics.topBlockedIps || [],
+        source: audit.localDatabase ? 'sqlite' : 'memory',
+      });
     } catch (e) {
       res.status(503).json({ error: 'telemetry_unavailable', message: e.message });
     }
@@ -152,56 +122,23 @@ function installDashboard(app, config, audit, pool, dashboardAuth) {
     if (endpoint.length > 512) {
       return res.status(400).json({ error: 'invalid_endpoint', message: 'Endpoint filter is too long.' });
     }
-    const sinceMs = req.dashboardUser?.loginAt ?? null;
-    if (pool) {
-      try {
-        const conditions = [];
-        const values = [];
-        const add = (sql, value) => {
-          values.push(value);
-          conditions.push(sql.replace('?', `$${values.length}`));
-        };
-        if (sinceMs != null) add('timestamp >= ?', new Date(Number(sinceMs)).toISOString());
-        if (from) add('timestamp >= ?', from.toISOString());
-        if (to) add('timestamp <= ?', to.toISOString());
-        if (status) add('action = ?', status);
-        if (endpoint) add('LOWER(route) = LOWER(?)', endpoint);
-        const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
-        const count = await pool.query(`SELECT COUNT(*)::int AS total FROM security_events ${where}`, values);
-        const pageValues = [...values, limit, (page - 1) * limit];
-        const result = await pool.query(
-          `SELECT timestamp, request_id AS "requestId", client_ip AS ip, method, route,
-                  action, rule_id AS "ruleId", reasons, http_status AS "httpStatus",
-                  latency_ms AS "latencyMs", auth_method AS "authMethod", subject,
-                  threat_score AS "threatScore"
-           FROM security_events ${where} ORDER BY timestamp DESC, id DESC
-           LIMIT $${pageValues.length - 1} OFFSET $${pageValues.length}`,
-          pageValues
-        );
-        return res.json({
-          success: true,
-          data: result.rows,
-          meta: { page, limit, total: count.rows[0].total },
-        });
-      } catch (e) {
-        return res.status(503).json({ error: 'telemetry_unavailable', message: e.message });
-      }
+    try {
+      const result = await audit.listForUser(String(req.dashboardUser.id), {
+        from,
+        to,
+        status,
+        endpoint,
+        limit,
+        offset: (page - 1) * limit,
+      });
+      return res.json({
+        success: true,
+        data: result.data,
+        meta: { page, limit, total: result.total },
+      });
+    } catch (e) {
+      return res.status(503).json({ error: 'telemetry_unavailable', message: e.message });
     }
-    const events = audit.recent(10_000).reverse().filter((event) => {
-      const timestamp = new Date(event.timestamp).getTime();
-      if (sinceMs != null && (!Number.isFinite(timestamp) || timestamp < Number(sinceMs))) return false;
-      if (from && timestamp < from.getTime()) return false;
-      if (to && timestamp > to.getTime()) return false;
-      if (status && event.action !== status) return false;
-      if (endpoint && String(event.route || '').toLowerCase() !== endpoint.toLowerCase()) return false;
-      return true;
-    });
-    const offset = (page - 1) * limit;
-    return res.json({
-      success: true,
-      data: events.slice(offset, offset + limit),
-      meta: { page, limit, total: events.length },
-    });
   });
 
   app.get('/shield/api/events/:requestId', protect('analyst'), async (req, res) => {
@@ -210,37 +147,9 @@ function installDashboard(app, config, audit, pool, dashboardAuth) {
       return res.status(400).json({ error: 'invalid_request_id', message: 'A valid request ID is required.' });
     }
 
-    const sinceMs = req.dashboardUser?.loginAt ?? null;
-    const event = audit.find(requestId);
-    if (event) {
-      if (sinceMs != null && Date.parse(event.timestamp) < Number(sinceMs)) {
-        return res.status(404).json({ error: 'event_not_found', message: 'No security event was found for this request.' });
-      }
-      return res.json(event);
-    }
-    if (!pool) {
-      return res.status(404).json({ error: 'event_not_found', message: 'No security event was found for this request.' });
-    }
-
     try {
-      const { rows } = sinceMs != null
-        ? await pool.query(
-          `SELECT timestamp, request_id AS "requestId", client_ip AS ip, method, route,
-                  action, rule_id AS "ruleId", reasons, http_status AS "httpStatus",
-                  latency_ms AS "latencyMs", auth_method AS "authMethod", subject,
-                  threat_score AS "threatScore"
-           FROM security_events WHERE request_id = $1 AND timestamp >= $2 LIMIT 1`,
-          [requestId, new Date(Number(sinceMs)).toISOString()]
-        )
-        : await pool.query(
-          `SELECT timestamp, request_id AS "requestId", client_ip AS ip, method, route,
-                  action, rule_id AS "ruleId", reasons, http_status AS "httpStatus",
-                  latency_ms AS "latencyMs", auth_method AS "authMethod", subject,
-                  threat_score AS "threatScore"
-           FROM security_events WHERE request_id = $1 LIMIT 1`,
-          [requestId]
-        );
-      if (rows.length) return res.json(rows[0]);
+      const event = await audit.findForUser(requestId, String(req.dashboardUser.id));
+      if (event) return res.json(event);
       return res.status(404).json({ error: 'event_not_found', message: 'No security event was found for this request.' });
     } catch (e) {
       return res.status(503).json({ error: 'telemetry_unavailable', message: e.message });
@@ -252,9 +161,9 @@ function installDashboard(app, config, audit, pool, dashboardAuth) {
     res.setHeader('Cache-Control', 'no-cache');
     res.setHeader('Connection', 'keep-alive');
     res.flushHeaders();
-    const sinceMs = req.dashboardUser?.loginAt ?? null;
+    const userId = String(req.dashboardUser.id);
     const send = (event) => {
-      if (sinceMs != null && Date.parse(event.timestamp) < Number(sinceMs)) return;
+      if (event.userId !== userId) return;
       res.write(`data: ${JSON.stringify(event)}\n\n`);
     };
     audit.on('event', send);
