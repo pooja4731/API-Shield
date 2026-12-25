@@ -2,7 +2,7 @@ node_modules
 .env
 .env.*
 !.env.example
-logs/*.jsonl
+logs/
 config/api-keys.json
 config/dashboard-accounts.json
 config/dashboard-users.json
@@ -10,7 +10,6 @@ config/dashboard-auth.json
 config/scan-data.json
 config/api-shield.sqlite*
 config/admin-users.json
-logs/
 *.tmp
 sec-output.txt
 github_push_files.txt

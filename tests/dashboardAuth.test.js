@@ -62,12 +62,25 @@ function cookie(response) {
     ?.split(';', 1)[0];
 }
 
-test('dashboard authentication configuration requires JWT and APP_URL; production requires SMTP', () => {
+test('dashboard authentication configuration requires JWT, APP_URL, and production email settings', () => {
   assert.throws(() => validateDashboardConfig({}), /JWT_SECRET, APP_URL/);
   assert.throws(
     () => validateDashboardConfig({ jwtSecret: SECRET, appUrl: 'http://localhost:3000', nodeEnv: 'production' }),
-    /SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS, MAIL_FROM/
+    /GOOGLE_APPS_SCRIPT_URL, API_SHIELD_SECRET/
   );
+  assert.throws(() => validateDashboardConfig({
+    jwtSecret: SECRET,
+    appUrl: 'http://localhost:3000',
+    nodeEnv: 'development',
+    googleAppsScriptUrl: 'https://script.google.com/macros/s/test/exec',
+  }), /must be configured together/);
+  assert.doesNotThrow(() => validateDashboardConfig({
+    jwtSecret: SECRET,
+    appUrl: 'http://localhost:3000',
+    nodeEnv: 'production',
+    googleAppsScriptUrl: 'https://script.google.com/macros/s/test/exec',
+    apiShieldSecret: 'test-secret',
+  }));
   assert.doesNotThrow(() => validateDashboardConfig({
     jwtSecret: SECRET,
     appUrl: 'http://localhost:3000',
