@@ -38,6 +38,7 @@ module.exports = function enforce({ config, monitor, audit }) {
         latencyMs: Number(process.hrtime.bigint() - s.startedAt) / 1e6,
         authMethod: auth.method || null,
         subject: auth.subject || null,
+        userId: req.workspaceUserId || null,
         threatScore: d.riskScore ?? (s.results.threat ? s.results.threat.score : 0),
       });
     });

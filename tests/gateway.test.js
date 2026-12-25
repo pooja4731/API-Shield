@@ -59,7 +59,13 @@ describe('API Shield gateway pipeline', () => {
     const dashboardSession = await createDashboardSession(stack.shield, 'events-owner@example.test');
     const correlatedIds = {};
     for (const [path, ruleId, key, status, clientIp] of cases) {
-      const response = await stack.call(path, { key, headers: { 'x-forwarded-for': clientIp } });
+      const response = await stack.call(path, {
+        key,
+        headers: {
+          'x-forwarded-for': clientIp,
+          ...(key ? { cookie: dashboardSession.cookie } : {}),
+        },
+      });
       assert.equal(response.status, status);
       const requestId = response.headers.get('x-shield-request-id');
       assert.ok(requestId);
@@ -73,7 +79,11 @@ describe('API Shield gateway pipeline', () => {
     const suspicious = await stack.call('/api/v1/orders', {
       method: 'POST',
       raw: '{"pattern":"protocol-check"}',
-      headers: { 'content-type': 'text/plain', 'x-forwarded-for': '192.0.2.6' },
+      headers: {
+        'content-type': 'text/plain',
+        'x-forwarded-for': '192.0.2.6',
+        cookie: dashboardSession.cookie,
+      },
     });
     assert.equal(suspicious.status, 201);
     const requestId = suspicious.headers.get('x-shield-request-id');
@@ -472,7 +482,7 @@ describe('Health and dashboard', () => {
         headers: { Cookie: session.cookie },
       });
       assert.equal(metrics.status, 200);
-      assert.equal((await metrics.json()).source, 'memory');
+      assert.equal((await metrics.json()).source, 'sqlite');
       const events = await stack.call('/shield/api/events', {
         key: null,
         headers: { Cookie: session.cookie },

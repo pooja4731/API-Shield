@@ -121,6 +121,7 @@ async function makeStack(overrides = {}) {
     keyPrefix: prefix,
     auditLogFile: null,
     databaseUrl: testUrls.database,
+    localDatabaseFile: ':memory:',
     redisUrl: testUrls.redis,
     upstreamTimeoutMs: 15000,
     rateLimit: { windowMs: 60000, ipMax: 100, keyMax: 100, endpointMax: 100 },
@@ -485,27 +486,25 @@ describe('API Shield isolated integration', () => {
     expect(Number(overThrottleLimit.headers['retry-after'])).toBeGreaterThanOrEqual(1);
   });
 
-  it('stores a 15-minute risk block and rejects later requests from that client', async () => {
+  it('allows a normal request after a risk-blocked SQL injection', async () => {
     const stack = await makeStack();
     await warmBaseline(stack, 8);
+    const first = await request(stack.gateway).get('/api/v1/users').set('x-api-key', API_KEY);
+    expect(first.status).toBe(200);
+
     const response = await request(stack.gateway)
       .get('/api/v1/users?q=1%20UNION%20SELECT%20password')
       .set('x-api-key', API_KEY);
 
     expect(response.status).toBe(403);
     expect(stack.shield.audit.find(response.body.requestId).action).toBe('BLOCK');
-    const block = await stack.shield.store.getFlag('block:default:127.0.0.1');
-    expect(block, 'expected a risk block to create a 15-minute block flag').not.toBeNull();
-    if (block) {
-      expect(block.ttlMs).toBeGreaterThan(14 * 60 * 1000);
-      expect(block.ttlMs).toBeLessThanOrEqual(15 * 60 * 1000);
-    }
+    expect(await stack.shield.store.getFlag('block:default:127.0.0.1')).toBeNull();
 
     const upstreamRequests = stack.upstream.received.length;
     const later = await request(stack.gateway).get('/api/v1/users').set('x-api-key', API_KEY);
-    expect(later.status).toBe(403);
-    expect(stack.shield.audit.find(later.headers['x-shield-request-id']).action).toBe('BLOCK');
-    expect(stack.upstream.received).toHaveLength(upstreamRequests);
+    expect(later.status).toBe(200);
+    expect(stack.shield.audit.find(later.headers['x-shield-request-id']).action).toBe('ALLOW');
+    expect(stack.upstream.received).toHaveLength(upstreamRequests + 1);
   });
 
   it('warms the EWMA for ten windows, then raises the score on a spike', async () => {
@@ -768,6 +767,8 @@ describe('API Shield isolated integration', () => {
       allowPrivateScanTargets: true,
       auditLogFile: null,
       emailSender: createTestEmailSender(),
+      localDatabaseFile: ':memory:',
+      localDatabaseFile: ':memory:',
     };
     const upstream = await makeMockUpstream();
     const first = createApp(options);

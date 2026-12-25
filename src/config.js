@@ -36,6 +36,7 @@ function loadConfig(overrides = {}) {
     adminUsersFile: env.ADMIN_USERS_FILE || path.join(root, 'config', 'admin-users.json'),
     dashboardAccountsFile: env.DASHBOARD_AUTH_FILE || path.join(root, 'config', 'dashboard-auth.json'),
     scanDataFile: env.SCAN_DATA_FILE || path.join(root, 'config', 'scan-data.json'),
+    localDatabaseFile: env.LOCAL_DATABASE_FILE || path.join(root, 'config', 'api-shield.sqlite'),
     disposableDomainsFile: env.DISPOSABLE_EMAIL_DOMAINS_FILE
       || path.join(root, 'config', 'disposable-email-domains.txt'),
     managementDataFile: env.MANAGEMENT_DATA_FILE || path.join(root, 'config', 'management-data.json'),

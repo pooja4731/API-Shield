@@ -79,6 +79,7 @@ async function startStack(overrides = {}) {
     auditLogFile: path.join(ROOT, 'logs', 'audit.jsonl'),
     redisUrl: REDIS_URL,
     databaseUrl: '',
+    localDatabaseFile: ':memory:',
     keyPrefix,
     gatewaySecret: '',
     dashboardAdminKey: TEST_ADMIN_KEY,

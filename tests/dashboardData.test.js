@@ -13,6 +13,7 @@ test('dashboard event APIs filter stored requests and paginate results', async (
     for (const [index, ip] of ['192.0.2.8', '192.0.2.8', '198.51.100.3'].entries()) {
       stack.shield.audit.log({
         timestamp: now,
+        userId: session.account.id,
         requestId: `00000000-0000-4000-8000-${String(index + 1).padStart(12, '0')}`,
         ip,
         method: 'GET',
@@ -49,9 +50,10 @@ test('dashboard event APIs filter stored requests and paginate results', async (
   }
 });
 
-test('new dashboard login sessions only see telemetry events recorded from login time onward', async () => {
+test('dashboard telemetry persists across logins and remains isolated by account', async () => {
   const stack = await startStack();
   try {
+    const session = await createDashboardSession(stack.shield, 'fresh-login@example.test');
     const oldRequestId = '00000000-0000-4000-8000-000000000099';
     stack.shield.audit.log({
       timestamp: new Date(Date.now() - 60_000).toISOString(),
@@ -64,43 +66,56 @@ test('new dashboard login sessions only see telemetry events recorded from login
       reasons: ['SQLI_UNION_SELECT'],
       httpStatus: 403,
       latencyMs: 5,
-      authMethod: null,
-      subject: null,
+      authMethod: 'jwt',
+      subject: session.account.id,
       threatScore: 85,
     });
 
-    const session = await createDashboardSession(stack.shield, 'fresh-login@example.test');
-
-    const emptyMetrics = await request(stack.shield.app)
+    const existingMetrics = await request(stack.shield.app)
       .get('/shield/api/metrics')
       .set('Cookie', session.cookie);
-    assert.equal(emptyMetrics.status, 200);
-    assert.equal(emptyMetrics.body.total, 0);
-    assert.equal(emptyMetrics.body.blocked, 0);
-    assert.deepEqual(emptyMetrics.body.topBlockedIps, []);
+    assert.equal(existingMetrics.status, 200);
+    assert.equal(existingMetrics.body.total, 1);
+    assert.equal(existingMetrics.body.blocked, 1);
+    assert.deepEqual(existingMetrics.body.topBlockedIps, [{ ip: '198.51.100.10', count: 1 }]);
 
-    const emptyEvents = await request(stack.shield.app)
+    const existingEvents = await request(stack.shield.app)
       .get('/shield/api/events')
       .set('Cookie', session.cookie);
-    assert.equal(emptyEvents.status, 200);
-    assert.equal(emptyEvents.body.data.length, 0);
-    assert.equal(emptyEvents.body.meta.total, 0);
+    assert.equal(existingEvents.status, 200);
+    assert.equal(existingEvents.body.data.length, 1);
+    assert.equal(existingEvents.body.meta.total, 1);
 
-    const hiddenDetail = await request(stack.shield.app)
+    const visibleDetail = await request(stack.shield.app)
       .get(`/shield/api/events/${oldRequestId}`)
       .set('Cookie', session.cookie);
-    assert.equal(hiddenDetail.status, 404);
+    assert.equal(visibleDetail.status, 200);
 
-    const emptyAudit = await request(stack.shield.app)
+    const existingAudit = await request(stack.shield.app)
       .get('/api/v1/audit-logs')
       .set('Cookie', session.cookie);
-    assert.equal(emptyAudit.status, 200);
-    assert.equal(emptyAudit.body.data.length, 0);
+    assert.equal(existingAudit.status, 200);
+    assert.equal(existingAudit.body.data.length, 1);
+
+    const otherAccount = await createDashboardSession(stack.shield, 'another-account@example.test');
+    const hiddenMetrics = await request(stack.shield.app)
+      .get('/shield/api/metrics')
+      .set('Cookie', otherAccount.cookie);
+    assert.equal(hiddenMetrics.body.total, 0);
+    const hiddenEvents = await request(stack.shield.app)
+      .get('/shield/api/events')
+      .set('Cookie', otherAccount.cookie);
+    assert.equal(hiddenEvents.body.meta.total, 0);
+    const hiddenDetail = await request(stack.shield.app)
+      .get(`/shield/api/events/${oldRequestId}`)
+      .set('Cookie', otherAccount.cookie);
+    assert.equal(hiddenDetail.status, 404);
 
     const newRequestId = '00000000-0000-4000-8000-000000000100';
     stack.shield.audit.log({
       timestamp: new Date(Date.now() + 5).toISOString(),
       requestId: newRequestId,
+      userId: session.account.id,
       ip: '198.51.100.20',
       method: 'GET',
       route: '/api/v1/new-route',
@@ -117,24 +132,25 @@ test('new dashboard login sessions only see telemetry events recorded from login
     const newMetrics = await request(stack.shield.app)
       .get('/shield/api/metrics')
       .set('Cookie', session.cookie);
-    assert.equal(newMetrics.body.total, 1);
+    assert.equal(newMetrics.body.total, 2);
     assert.equal(newMetrics.body.allowed, 1);
+    assert.equal(newMetrics.body.blocked, 1);
 
     const newEvents = await request(stack.shield.app)
       .get('/shield/api/events')
       .set('Cookie', session.cookie);
-    assert.equal(newEvents.body.data.length, 1);
+    assert.equal(newEvents.body.data.length, 2);
     assert.equal(newEvents.body.data[0].requestId, newRequestId);
 
-    const visibleDetail = await request(stack.shield.app)
+    const newDetail = await request(stack.shield.app)
       .get(`/shield/api/events/${newRequestId}`)
       .set('Cookie', session.cookie);
-    assert.equal(visibleDetail.status, 200);
+    assert.equal(newDetail.status, 200);
 
     const newAudit = await request(stack.shield.app)
       .get('/api/v1/audit-logs')
       .set('Cookie', session.cookie);
-    assert.equal(newAudit.body.data.length, 1);
+    assert.equal(newAudit.body.data.length, 2);
     assert.equal(newAudit.body.data[0].requestId, newRequestId);
   } finally {
     await stack.close();

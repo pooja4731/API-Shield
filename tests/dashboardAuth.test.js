@@ -21,6 +21,7 @@ function createTestApp(t, overrides = {}) {
     redisUrl: '',
     auditLogFile: null,
     nodeEnv: 'test',
+    localDatabaseFile: ':memory:',
     dashboardAccountsFile: path.join(directory, 'accounts.json'),
     emailSender,
     ...overrides,
@@ -422,9 +423,11 @@ test('fallback account records survive application restart', async () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'api-shield-auth-restart-'));
   const accountFile = path.join(directory, 'accounts.json');
   const firstMailer = createTestEmailSender();
+  const localDatabaseFile = path.join(directory, 'local.sqlite');
   const first = createApp({
     appUrl: 'http://localhost:3000', jwtSecret: SECRET, databaseUrl: '', redisUrl: '',
     auditLogFile: null, nodeEnv: 'test', dashboardAccountsFile: accountFile,
+    localDatabaseFile,
     emailSender: firstMailer,
   });
   const email = 'persistent@example.test';
@@ -435,6 +438,7 @@ test('fallback account records survive application restart', async () => {
   const second = createApp({
     appUrl: 'http://localhost:3000', jwtSecret: SECRET, databaseUrl: '', redisUrl: '',
     auditLogFile: null, nodeEnv: 'test', dashboardAccountsFile: accountFile,
+    localDatabaseFile,
     emailSender: createTestEmailSender(),
   });
   try {

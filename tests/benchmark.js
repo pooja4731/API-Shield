@@ -37,6 +37,7 @@ function runBench(opts) {
     jwtSecret: TEST_SECRET,
     apiKeys: TEST_KEYS,
     auditLogFile: null,
+    localDatabaseFile: ':memory:',
     redisUrl: process.env.REDIS_URL || 'redis://127.0.0.1:6379',
     keyPrefix: `bench:${crypto.randomUUID()}:`,
     rateLimit: { windowMs: 60000, ipMax: 1000000, keyMax: 1000000 },

@@ -48,6 +48,7 @@ async function startStack(overrides = {}) {
     auditLogFile: null,
     redisUrl: process.env.REDIS_URL || '',
     databaseUrl: process.env.DATABASE_URL || '',
+    localDatabaseFile: ':memory:',
     appUrl: 'http://localhost:3000',
     emailSender,
     dashboardAccountsFile: path.join(accountDirectory, 'accounts.json'),

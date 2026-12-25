@@ -32,6 +32,24 @@ test('acceptance: normal JSON requests reach the upstream unchanged', async (t) 
   assert.equal(stack.backend.hits.total, 1);
 });
 
+test('acceptance: normal, SQL injection, normal is evaluated per request', async (t) => {
+  const stack = await withStack(t);
+  const normalBefore = await request(stack.shield.app)
+    .get('/api/v1/users')
+    .set('x-api-key', RW_KEY);
+  assert.equal(normalBefore.status, 200);
+
+  const malicious = await request(stack.shield.app)
+    .get('/api/v1/users?q=1%20UNION%20SELECT%20password')
+    .set('x-api-key', RW_KEY);
+  assert.equal(malicious.status, 403);
+
+  const normalAfter = await request(stack.shield.app)
+    .get('/api/v1/users')
+    .set('x-api-key', RW_KEY);
+  assert.equal(normalAfter.status, 200);
+});
+
 test('acceptance: GET orders returns the demo backend collection through the gateway', async (t) => {
   const stack = await withStack(t);
   const response = await request(stack.shield.app)
@@ -62,7 +80,8 @@ test('acceptance: SQL injection is blocked and appears in the dashboard threat f
   const blocked = await request(stack.shield.app)
     .get('/api/v1/users')
     .query({ q: '1 UNION SELECT password FROM users' })
-    .set('x-api-key', RW_KEY);
+    .set('x-api-key', RW_KEY)
+    .set('Cookie', session.cookie);
 
   assert.equal(blocked.status, 403);
   assert.equal(stack.backend.hits.total, before);

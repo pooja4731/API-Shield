@@ -46,10 +46,12 @@ signup remains available for separate users. An unverified signup can be submitt
 to send a replacement code and continue to verification.
 
 `DATABASE_URL` enables PostgreSQL persistence for users, OTP records, dashboard sessions'
-token versions, management data, security events, scans, and scan test results. Existing
-gateway metrics and request history continue to use the same event records and calculations.
-If `DATABASE_URL` is unset, API Shield warns at startup and uses the development
-JSON/file and in-memory fallback.
+token versions, management data, security events, scans, and scan test results. Without
+PostgreSQL, verified accounts remain in the configured account file while telemetry and
+scan history are stored in the local SQLite database at `LOCAL_DATABASE_FILE`
+(default `config/api-shield.sqlite`). Both stores use the account's stable ID, so history
+survives logout and server restarts and is visible only to that account. Keep the SQLite
+file on persistent storage when deploying to a host with an ephemeral filesystem.
 
 ### Configure SMTP
 

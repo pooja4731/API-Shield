@@ -67,6 +67,7 @@ async function startGateway() {
     auditLogFile: null,
     databaseUrl: '',
     redisUrl: '',
+    localDatabaseFile: ':memory:',
     upstreamTimeoutMs: 30000,
     rateLimit: { windowMs: 60000, ipMax: 1000, keyMax: 1000 },
   });

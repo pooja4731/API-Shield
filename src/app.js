@@ -14,6 +14,7 @@ const behaviorCheck = require('./middleware/behaviorCheck');
 const policyDecision = require('./middleware/policyDecision');
 const enforce = require('./middleware/enforce');
 const { createPostgres, initializePostgres } = require('./services/postgres');
+const { SqliteDatabase } = require('./services/sqliteDatabase');
 const { installDashboard } = require('./dashboard');
 const { createDashboardAuth } = require('./middleware/dashboardAuth');
 const { DashboardAccountStore } = require('./services/dashboardAccountStore');
@@ -22,6 +23,7 @@ const { installScanRoutes } = require('./routes/scanRoutes');
 const { AdminUserStore } = require('./services/adminUserStore');
 const { ManagementStore } = require('./services/managementStore');
 const { AdminAuditLogger } = require('./services/adminAuditLogger');
+const { readCookie } = require('./utils');
 const { RULES } = require('./threat/rules');
 const { validateUpstreamUrl } = require('./security/upstreamUrl');
 
@@ -154,6 +156,7 @@ function createApp(options = {}) {
   const config = loadConfig(overrides);
   const store = createStore(config.redisUrl, config.keyPrefix);
   const pool = createPostgres(config.databaseUrl);
+  const localDatabase = pool ? null : new SqliteDatabase(config.localDatabaseFile);
   const postgresReady = pool ? initializePostgres(pool) : Promise.resolve();
   if (pool) postgresReady.catch((e) => console.error('[postgres] schema initialization failed:', e.message));
   const defaultService = {
@@ -171,7 +174,7 @@ function createApp(options = {}) {
     pool,
     ready: postgresReady,
   });
-  const audit = new AuditLogger(config.auditLogFile, 500, pool, postgresReady);
+  const audit = new AuditLogger(config.auditLogFile, 500, pool, postgresReady, localDatabase);
   const adminAudit = new AdminAuditLogger({
     file: config.auditLogFile ? `${config.auditLogFile}.admin.jsonl` : null,
     pool,
@@ -187,6 +190,7 @@ function createApp(options = {}) {
   const scanStore = new ScanStore({
     file: config.scanDataFile,
     pool,
+    db: localDatabase,
     ready: postgresReady,
   });
   const dashboardAuth = createDashboardAuth(config, dashboardAccounts, {
@@ -251,6 +255,22 @@ function createApp(options = {}) {
   app.use(ipListCheck(management));
   app.use(rateLimit(config, store));
   app.use(authenticate(config, keyStore, adminUsers, dashboardAccounts));
+  app.use(async (req, res, next) => {
+    const auth = req.shield.results.auth || {};
+    if (auth.valid && auth.dashboardSession) {
+      req.workspaceUserId = String(auth.subject);
+      return next();
+    }
+    if (!readCookie(req, 'api_shield_session')) return next();
+    try {
+      const session = await dashboardAuth.getSession(req);
+      if (session) req.workspaceUserId = session.id;
+      return next();
+    } catch (error) {
+      console.error('[audit] dashboard workspace attribution failed:', error.code || error.name || 'unknown');
+      return next();
+    }
+  });
   app.use((req, res, next) => {
     if (req.shield.ipList?.list_type !== 'block') return next();
     req.shield.results.ipList = { action: 'BLOCK', ruleId: 'IP_BLOCK_LIST' };
@@ -376,14 +396,32 @@ function createApp(options = {}) {
       return managementError(res, error);
     }
   });
-  app.get('/api/v1/audit-logs', (req, res) => {
-    const sinceMs = req.shield.results.auth?.loginAt ?? null;
-    const rows = audit.recent(500).slice().reverse().filter((event) => {
-      if (sinceMs == null) return true;
-      const ts = Date.parse(event.timestamp);
-      return Number.isFinite(ts) && ts >= Number(sinceMs);
-    });
-    return listResponse(req, res, rows);
+  app.get('/api/v1/audit-logs', async (req, res) => {
+    const auth = req.shield.results.auth || {};
+    const userId = req.workspaceUserId || (auth.dashboardSession ? String(auth.subject) : null);
+    const page = req.query.page === undefined ? 1 : Number(req.query.page);
+    const limit = req.query.limit === undefined ? 25 : Number(req.query.limit);
+    if (!Number.isInteger(page) || page < 1 || !Number.isInteger(limit) || limit < 1 || limit > 100) {
+      return validationError(res, 'Page must be positive and limit must be between 1 and 100.');
+    }
+    if (!userId) {
+      return res.json({ success: true, data: [], meta: { page, limit, total: 0 } });
+    }
+    try {
+      const result = await audit.listForUser(userId, { limit, offset: (page - 1) * limit });
+      return res.json({
+        success: true,
+        data: result.data,
+        meta: { page, limit, total: result.total },
+      });
+    } catch (error) {
+      console.error('[audit] account history unavailable:', error.message);
+      return res.status(503).json({
+        success: false,
+        error: 'AUDIT_STORE_UNAVAILABLE',
+        message: 'Audit history is unavailable.',
+      });
+    }
   });
   app.post('/api/v1/services', async (req, res, next) => {
     const body = req.shield.body;
@@ -625,6 +663,7 @@ function createApp(options = {}) {
       await adminAudit.close();
       dashboardAccounts.close();
       await store.close();
+      if (localDatabase) localDatabase.close();
       if (pool) await pool.end();
     },
   };

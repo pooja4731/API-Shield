@@ -49,6 +49,7 @@ class BehaviorMonitor {
         requests: 0,
         errors: 0,
         endpoints: new Set(),
+        endpointCounts: new Map(),
         excluded: false,
         active: 0,
         closed: false,
@@ -59,6 +60,8 @@ class BehaviorMonitor {
     state.current.requests += 1;
     state.current.active += 1;
     state.current.endpoints.add(shield.path || '/');
+    const endpoint = shield.path || '/';
+    state.current.endpointCounts.set(endpoint, (state.current.endpointCounts.get(endpoint) || 0) + 1);
     shield.behaviorContext = { clientId, windowStart };
 
     const historyWindows = state.windows.length;
@@ -77,8 +80,19 @@ class BehaviorMonitor {
     const window = state && state.pending.get(context.windowStart);
     if (!window) return;
 
-    if (action === 'BLOCK' || action === 'THROTTLE') window.excluded = true;
-    if (status >= 400) window.errors += 1;
+    if (action === 'BLOCK' || action === 'THROTTLE') {
+      window.requests = Math.max(0, window.requests - 1);
+      const endpoint = shield.path || '/';
+      const endpointCount = Math.max(0, (window.endpointCounts.get(endpoint) || 0) - 1);
+      if (endpointCount === 0) {
+        window.endpointCounts.delete(endpoint);
+        window.endpoints.delete(endpoint);
+      } else {
+        window.endpointCounts.set(endpoint, endpointCount);
+      }
+    } else if (status >= 400) {
+      window.errors += 1;
+    }
     window.active = Math.max(0, window.active - 1);
     if (window.closed) this.completeWindow(state, window.start, this.config.behaviorBaseline.alpha);
   }
@@ -123,8 +137,6 @@ class BehaviorMonitor {
   }
 
   async check(ip, serviceId = 'default') {
-    const block = await this.store.getFlag(`block:${serviceId}:${ip}`);
-    if (block) return { banned: true, reason: block.value, ttlMs: block.ttlMs };
     const ban = await this.store.getFlag(`ban:${ip}`);
     return ban ? { banned: true, reason: ban.value, ttlMs: ban.ttlMs } : { banned: false };
   }

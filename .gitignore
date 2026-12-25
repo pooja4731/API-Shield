@@ -8,3 +8,10 @@ config/dashboard-accounts.json
 config/dashboard-users.json
 config/dashboard-auth.json
 config/scan-data.json
+config/api-shield.sqlite*
+config/admin-users.json
+logs/
+*.tmp
+sec-output.txt
+github_push_files.txt
+test_command_for_api_sheildtxt.txt
